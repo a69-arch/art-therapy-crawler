@@ -2,11 +2,12 @@ name: Art Therapy Cloud Crawler
 
 on:
   schedule:
-    - cron: '0 */4 * * *'  # 每 4 小時自動在雲端執行一次
-  workflow_dispatch:       # 允許手動點擊按鈕立即執行
+    - cron: '17 */4 * * *'  # 每 4 小時的第 17 分執行（避免整點排隊延遲）
+  workflow_dispatch:        # 允許手動立即執行
 
 permissions:
   contents: write
+  actions: write            # 允許程式在滿 48 小時後自動停用此排程
 
 jobs:
   run-crawler:
@@ -20,16 +21,84 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Check if already completed
+        id: precheck
+        run: |
+          python - <<'EOF'
+          import json, os
+          done = False
+          if os.path.exists("crawler_state.json"):
+              with open("crawler_state.json", "r", encoding="utf-8") as f:
+                  done = bool(json.load(f).get("completed", False))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"already_done={'true' if done else 'false'}\n")
+          EOF
+
       - name: Install dependencies
+        if: steps.precheck.outputs.already_done != 'true'
         run: pip install feedparser
 
       - name: Run crawler
+        if: steps.precheck.outputs.already_done != 'true'
         run: python art_therapy_crawler.py
 
+      - name: Update 48-hour counter
+        id: check_limit
+        if: steps.precheck.outputs.already_done != 'true'
+        run: |
+          python - <<'EOF'
+          import json, os, time
+          from datetime import datetime, timezone
+
+          state_file = "crawler_state.json"
+          max_runs = 12   # 每 4 小時 1 輪 × 12 輪
+          max_hours = 48  # 或距離首次啟動已滿 48 小時
+          now_ts = time.time()
+          now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+          if os.path.exists(state_file):
+              with open(state_file, "r", encoding="utf-8") as f:
+                  state = json.load(f)
+              start_ts = state.get("start_timestamp", now_ts)
+              start_iso = state.get("start_time_utc", now_iso)
+              run_count = state.get("run_count", 0) + 1
+          else:
+              start_ts = now_ts
+              start_iso = now_iso
+              run_count = 1
+
+          elapsed_hours = (now_ts - start_ts) / 3600.0
+          should_disable = (run_count >= max_runs) or (elapsed_hours >= max_hours)
+
+          state = {
+              "start_time_utc": start_iso,
+              "start_timestamp": start_ts,
+              "last_run_utc": now_iso,
+              "run_count": run_count,
+              "elapsed_hours": round(elapsed_hours, 2),
+              "completed": should_disable,
+          }
+          with open(state_file, "w", encoding="utf-8") as f:
+              json.dump(state, f, ensure_ascii=False, indent=2)
+
+          print(f"目前第 {run_count}/{max_runs} 輪，已運行 {elapsed_hours:.2f}/{max_hours} 小時，達標停用={should_disable}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"should_disable={'true' if should_disable else 'false'}\n")
+          EOF
+
       - name: Commit and push updated report
+        if: steps.precheck.outputs.already_done != 'true'
         run: |
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
-          git add scraped_data.json index.html
+          git add scraped_data.json index.html crawler_state.json
           git diff --quiet && git diff --staged --quiet || git commit -m "Update crawler report"
           git push
+
+      - name: Disable workflow when finished
+        if: steps.precheck.outputs.already_done == 'true' || steps.check_limit.outputs.should_disable == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow disable crawler.yml --repo "${{ github.repository }}"
