@@ -185,9 +185,9 @@ def evaluate_relevance(title, summary, source_name=""):
 
 
 # ==========================================
-# 3. 互動式 HTML 驗證報告模板（含篩選／搜尋／排序／匯出 CSV）
+# 3. 互動式 HTML 驗證報告模板（已修正 r""" 與 CSS *）
 # ==========================================
-HTML_TEMPLATE = """<!DOCTYPE html>
+HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
     <meta charset="UTF-8">
@@ -832,26 +832,19 @@ def run_local_loop(interval_hours=4, max_runs=12, max_hours=48):
 
     while run_count < max_runs and (time.time() - start_ts) < max_hours * 3600:
         run_count += 1
-        print(f"\n--- 本地第 {run_count}/{max_runs} 輪搜爬 ---", flush=True)
+        print(f"\n--- 本地第 {run_count}/{max_runs} 次執行 ---", flush=True)
         run_once()
-        elapsed_hours = (time.time() - start_ts) / 3600.0
-        completed = (run_count >= max_runs) or (elapsed_hours >= max_hours)
         save_json(LOCAL_STATE_FILE, {
             "start_timestamp": start_ts,
             "run_count": run_count,
-            "elapsed_hours": round(elapsed_hours, 2),
-            "completed": completed,
+            "last_run": datetime.now(TW_TZ).isoformat()
         })
-        if completed:
-            break
-        print(f"[休眠] 等待 {interval_hours} 小時後進行下一輪...", flush=True)
-        time.sleep(interval_hours * 3600)
-
-    print("[結束] 本地 48 小時搜爬任務已完成。", flush=True)
+        if run_count < max_runs and (time.time() - start_ts) < max_hours * 3600:
+            time.sleep(interval_hours * 3600)
 
 
 if __name__ == "__main__":
-    if "--loop" in sys.argv:
-        run_local_loop()
+    if os.environ.get("GITHUB_ACTIONS") == "true" or "--once" in sys.argv:
+        run_once()
     else:
         run_once()
